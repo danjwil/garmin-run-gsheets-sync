@@ -1,170 +1,83 @@
-import os
 import json
-from garminconnect import Garmin
-from google.oauth2.service_account import Credentials
+import os
+from datetime import datetime
 import gspread
-from datetime import datetime, timedelta
-
-# Load environment variables from .env file if it exists (for local testing)
-if os.path.exists('.env'):
-    try:
-        from dotenv import load_dotenv
-        load_dotenv()
-    except ImportError:
-        print("Warning: python-dotenv not installed. Install with: pip install python-dotenv")
-        pass
-
-def format_duration(seconds):
-    """Convert seconds to minutes (rounded to 2 decimals)"""
-    return round(seconds / 60, 2) if seconds else 0
-
-def format_pace(distance_meters, duration_seconds):
-    """Calculate pace in min/km"""
-    if not distance_meters or not duration_seconds:
-        return 0
-    distance_km = distance_meters / 1000
-    pace_seconds = duration_seconds / distance_km
-    return round(pace_seconds / 60, 2)  # Convert to min/km
+from garminconnect import Garmin
 
 def main():
-    print("Starting Garmin running activities sync...")
-    
-    # Get credentials from environment variables
-    garmin_email = os.environ.get('GARMIN_EMAIL')
-    garmin_password = os.environ.get('GARMIN_PASSWORD')
-    google_creds_json = os.environ.get('GOOGLE_CREDENTIALS')
-    sheet_id = os.environ.get('SHEET_ID')  # Add sheet ID from environment
-    
-    # For local testing: try to load from credentials.json file
-    if not google_creds_json and os.path.exists('credentials.json'):
-        print("Loading Google credentials from credentials.json...")
-        with open('credentials.json', 'r') as f:
-            google_creds_json = f.read()
-    
-    if not all([garmin_email, garmin_password, google_creds_json, sheet_id]):
-        print("❌ Missing required environment variables")
-        print(f"   GARMIN_EMAIL: {'✓' if garmin_email else '✗'}")
-        print(f"   GARMIN_PASSWORD: {'✓' if garmin_password else '✗'}")
-        print(f"   GOOGLE_CREDENTIALS: {'✓' if google_creds_json else '✗'}")
-        print(f"   SHEET_ID: {'✓' if sheet_id else '✗'}")
-        return
-    
-    # Connect to Garmin
-    print("Connecting to Garmin...")
-    try:
-        garmin = Garmin(garmin_email, garmin_password)
-        garmin.login()
-        print("✅ Connected to Garmin")
-    except Exception as e:
-        print(f"❌ Failed to connect to Garmin: {e}")
-        return
-    
-    # Get recent activities (last 7 days)
-    print("Fetching recent activities...")
-    try:
-        activities = garmin.get_activities(0, 20)  # Get last 20 activities
-        print(f"Found {len(activities)} total activities")
-    except Exception as e:
-        print(f"❌ Failed to fetch activities: {e}")
-        return
-    
-    # Filter for running activities only
-    running_activities = [
-        activity for activity in activities 
-        if activity.get('activityType', {}).get('typeKey', '').lower() in ['running', 'treadmill_running', 'trail_running']
-    ]
-    
-    print(f"Found {len(running_activities)} running activities")
-    
-    if not running_activities:
-        print("No running activities found in recent data")
-        return
-    
+    email = os.environ["GARMIN_EMAIL"]
+    password = os.environ["GARMIN_PASSWORD"]
+    sheets_id = os.environ["SHEETS_ID"]
+    creds_dict = json.loads(os.environ["GOOGLE_CREDENTIALS"])
+
+    # Log in to Garmin Connect
+    garmin = Garmin(email, password)
+    garmin.login()
+
     # Connect to Google Sheets
-    print("Connecting to Google Sheets...")
-    try:
-        creds_dict = json.loads(google_creds_json)
-        creds = Credentials.from_service_account_info(
-            creds_dict,
-            scopes=[
-                'https://www.googleapis.com/auth/spreadsheets',
-                'https://www.googleapis.com/auth/drive'
-            ]
-        )
-        client = gspread.authorize(creds)
-        sheet = client.open("Garmin Data").sheet1
-        print("✅ Connected to Google Sheets")
-    except Exception as e:
-        print(f"❌ Failed to connect to Google Sheets: {e}")
-        return
-    
-    # Get existing dates to avoid duplicates
-    try:
-        existing_data = sheet.get_all_values()
-        existing_dates = set()
-        if len(existing_data) > 1:  # If there's data beyond headers
-            for row in existing_data[1:]:  # Skip header row
-                if row and row[0]:  # If date column exists
-                    existing_dates.add(row[0])
-        print(f"Found {len(existing_dates)} existing entries")
-    except Exception as e:
-        print(f"Warning: Could not check existing data: {e}")
-        existing_dates = set()
-    
-    # Process each running activity
-    new_entries = 0
-    for activity in running_activities:
-        try:
-            # Parse activity date
-            activity_date = activity.get('startTimeLocal', '')[:10]  # Get YYYY-MM-DD
-            
-            # Skip if already in sheet
-            if activity_date in existing_dates:
-                print(f"Skipping {activity_date} - already exists")
-                continue
-            
-            # Extract metrics
-            activity_name = activity.get('activityName', 'Run')
-            distance_meters = activity.get('distance', 0)
-            distance_km = round(distance_meters / 1000, 2) if distance_meters else 0
-            duration_seconds = activity.get('duration', 0)
-            duration_min = format_duration(duration_seconds)
-            avg_pace = format_pace(distance_meters, duration_seconds)
-            avg_hr = activity.get('averageHR', 0) or 0
-            max_hr = activity.get('maxHR', 0) or 0
-            calories = activity.get('calories', 0) or 0
-            avg_cadence = activity.get('averageRunningCadenceInStepsPerMinute', 0) or 0
-            elevation_gain = round(activity.get('elevationGain', 0), 1) if activity.get('elevationGain') else 0
-            activity_type = activity.get('activityType', {}).get('typeKey', 'running')
-            
-            # Prepare row
-            row = [
-                activity_date,
-                activity_name,
-                distance_km,
-                duration_min,
-                avg_pace,
-                avg_hr,
-                max_hr,
-                calories,
-                avg_cadence,
-                elevation_gain,
-                activity_type
-            ]
-            
-            # Append to sheet
-            sheet.append_row(row)
-            print(f"✅ Added: {activity_date} - {activity_name} ({distance_km} km)")
-            new_entries += 1
-            
-        except Exception as e:
-            print(f"❌ Error processing activity: {e}")
+    gc = gspread.service_account_from_dict(creds_dict)
+    sheet = gc.open_by_key(sheets_id).worksheet("Garmin Data")
+
+    # Fetch existing rows to avoid duplicates (checks Date + Activity Name)
+    existing_rows = sheet.get_all_values()
+    existing_keys = {(row[0], row[1]) for row in existing_rows[1:] if len(row) >= 2}
+
+    # Fetch the 20 most recent activities of ALL types
+    activities = garmin.get_activities(0, 20)
+    new_rows = []
+
+    for act in reversed(activities):
+        raw_date = act.get("startTimeLocal", "")
+        date_str = raw_date.split(" ")[0] if raw_date else ""
+        name = act.get("activityName", "Workout")
+
+        if (date_str, name) in existing_keys:
             continue
-    
-    if new_entries > 0:
-        print(f"\n🎉 Successfully added {new_entries} new running activities!")
+
+        distance_m = act.get("distance") or 0
+        distance_km = round(distance_m / 1000, 2)
+
+        duration_s = act.get("duration") or 0
+        duration_min = round(duration_s / 60, 1)
+
+        # Calculate pace only if distance > 0 (e.g., running, walking, cycling)
+        if distance_km > 0 and duration_min > 0:
+            pace_dec = duration_min / distance_km
+            pace_mins = int(pace_dec)
+            pace_secs = int(round((pace_dec - pace_mins) * 60))
+            if pace_secs == 60:
+                pace_mins += 1
+                pace_secs = 0
+            avg_pace = f"{pace_mins}:{pace_secs:02d}"
+        else:
+            avg_pace = "N/A"
+
+        avg_hr = act.get("averageHR") or ""
+        max_hr = act.get("maxHR") or ""
+        calories = act.get("calories") or 0
+        cadence = round(act.get("averageRunningCadenceInStepsPerMinute") or act.get("averageBikingCadenceInRevPerMinute") or 0)
+        elevation = round(act.get("elevationGain") or 0)
+        activity_type = act.get("activityType", {}).get("typeKey", "other")
+
+        new_rows.append([
+            date_str,
+            name,
+            distance_km,
+            duration_min,
+            avg_pace,
+            avg_hr,
+            max_hr,
+            calories,
+            cadence,
+            elevation,
+            activity_type,
+        ])
+
+    if new_rows:
+        sheet.append_rows(new_rows, value_input_option="USER_ENTERED")
+        print(f"Added {len(new_rows)} new workouts.")
     else:
-        print("\n✓ No new activities to add")
+        print("No new workouts to add.")
 
 if __name__ == "__main__":
     main()
