@@ -23,7 +23,7 @@ def main():
     existing_keys = {(row[0], row[1]) for row in existing_rows[1:] if len(row) >= 2}
 
     # Fetch the 20 most recent activities of ALL types
-    activities = garmin.get_activities(0, 20)
+    activities = garmin.get_activities(0, 200)
     new_rows = []
 
     for act in reversed(activities):
